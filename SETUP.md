@@ -12,6 +12,7 @@
 1. In Home Assistant, go to **Developer Tools** → **States**.
 2. Filter for `person.`. Note the entity ID (e.g. `person.andrew`).
 3. Confirm the `state` column shows `home` when you're home. If you've renamed your home zone, the state will use that name — add it to `HA_PRESENT_STATES`.
+4. Optional: for each other place where you don't need pushes (coworking space, cafe, office), create a zone under **Settings → Areas, labels & zones → Zones**. Find its entity ID (e.g. `zone.coworking_loft`) by filtering Developer Tools → States for `zone.`, and add it to `HA_PRESENT_STATES`, e.g. `"HA_PRESENT_STATES": "home, zone.coworking_loft"`.
 
 ## 3. Confirm Claude Code can reach Home Assistant
 
@@ -72,6 +73,11 @@ Check Claude Code logs for `ha-presence-notifier:` stderr lines. The hook fails 
 
 **Push fires every time, including when home.**
 Your home zone may not be named `home`. Check the state in HA Developer Tools and set `HA_PRESENT_STATES` accordingly.
+
+**Push fires while I'm at a zone I listed.**
+- Check that your person's state in Developer Tools actually shows that zone. Zones with a small radius can miss you because of GPS accuracy; make the radius larger.
+- For a zone entity ID, look for `Home Assistant query failed for zone....` in the logs. It means the ID is wrong.
+- For a zone name, compare it with your person's state. Use the entity ID instead to be safe from renames.
 
 **Claude says it pushed but I didn't get a phone notification.**
 That's the `PushNotification` tool's behavior, not this plugin's — the tool only pushes to your phone when Remote Control is connected. Without Remote Control, you get a desktop/terminal notification only.

@@ -2,9 +2,9 @@
 # ha-presence-notifier Stop hook.
 #
 # Reads Stop-hook JSON on stdin. Queries Home Assistant for the configured
-# person entity. If the user's state is outside HA_PRESENT_STATES, blocks the
-# Stop and injects a reason instructing Claude to call PushNotification before
-# finishing.
+# person entity. If the user is not in any state or zone listed in
+# HA_PRESENT_STATES (default: home), blocks the Stop and injects a reason
+# instructing Claude to call PushNotification before finishing.
 #
 # Fail-closed on every infrastructure error (network, auth, parse, missing
 # config) — silent exit 0 means "no opinion, let Claude stop normally."
@@ -58,10 +58,16 @@ fi
 
 present_states="${HA_PRESENT_STATES:-home}"
 
-response=$(curl --max-time 5 -fsS \
-    -H "Authorization: Bearer $HA_TOKEN" \
-    -H "Content-Type: application/json" \
-    "${HA_URL%/}/api/states/${HA_PERSON_ENTITY}" 2>/dev/null) || {
+ha_get() {
+    curl --max-time 5 -fsS \
+        -H "Authorization: Bearer $HA_TOKEN" \
+        -H "Content-Type: application/json" \
+        "${HA_URL%/}/api/states/$1" 2>/dev/null
+}
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+response=$(ha_get "$HA_PERSON_ENTITY") || {
     log "Home Assistant query failed (network, timeout, or non-2xx)"
     exit 0
 }
@@ -71,14 +77,40 @@ if [ -z "$state" ]; then
     log "could not parse .state from Home Assistant response"
     exit 0
 fi
+state_lc=$(lower "$state")
 
+# HA_PRESENT_STATES entries are either state names ("home", "Coworking") or
+# zone entity IDs ("zone.coworking"). A person's state is the display name of
+# the zone they're in, so names are matched case-insensitively first. Zone IDs
+# survive renames, but need a lookup, so they're only resolved afterwards.
+zone_ids=()
 IFS=',' read -ra present_array <<<"$present_states"
 for present in "${present_array[@]}"; do
     trimmed="${present#"${present%%[![:space:]]*}"}"
     trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-    if [ "$state" = "$trimmed" ]; then
+    [ -z "$trimmed" ] && continue
+    case "$trimmed" in
+        zone.*) zone_ids+=("$trimmed") ;;
+        *) [ "$state_lc" = "$(lower "$trimmed")" ] && exit 0 ;;
+    esac
+done
+
+# not_home, unknown and unavailable mean "in no zone": skip the lookups.
+case "$state" in
+    not_home|unknown|unavailable) zone_ids=() ;;
+esac
+
+for zone_id in "${zone_ids[@]+"${zone_ids[@]}"}"; do
+    zone_json=$(ha_get "$zone_id") || {
+        log "Home Assistant query failed for ${zone_id}; assuming present"
         exit 0
-    fi
+    }
+    # Present if the zone lists this person, or its name is the person's state.
+    printf '%s' "$zone_json" | jq -e \
+        --arg person "$HA_PERSON_ENTITY" --arg state "$state_lc" \
+        '((.attributes.persons // []) | index($person) != null)
+         or ((.attributes.friendly_name // "" | ascii_downcase) == $state)' \
+        >/dev/null 2>&1 && exit 0
 done
 
 reason="User is confirmed away from home (verified via Home Assistant; presence state: \"${state}\"). If you need a reponse from the user, call PushNotification with a one-line summary of what you need. Keep it under 200 chars. Only call PushNotification if you need action from the user, and if you have not already called PushNotification this turn. If you do not receive this notice at the end of a subsequent turn, that means the user has returned home and you can resume your usual workflow."
